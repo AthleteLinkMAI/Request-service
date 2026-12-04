@@ -12,8 +12,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 public class KafkaConfiguration {
     @Bean
-    public NewTopic userChangesTopic(KafkaTopicProperties topics) {
-        return TopicBuilder.name(topics.userChanges()).partitions(3).replicas(1).build();
+    public NewTopic requestParticipantChangesTopic(KafkaTopicProperties topics) {
+        return TopicBuilder.name(topics.requestParticipantChanges()).partitions(3).replicas(1).build();
     }
 
     @Bean
@@ -24,10 +24,5 @@ public class KafkaConfiguration {
     @Bean
     public NewTopic gameRepliesTopic(KafkaTopicProperties topics) {
         return TopicBuilder.name(topics.gameReplies()).partitions(3).replicas(1).build();
-    }
-
-    @Bean
-    public NewTopic requestNotificationsTopic(KafkaTopicProperties topics) {
-        return TopicBuilder.name(topics.requestNotifications()).partitions(3).replicas(1).build();
     }
 }

@@ -4,9 +4,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("app.kafka.topics")
 public record KafkaTopicProperties(
-        String userChanges,
+        String usersToCreate,
+        String usersToUpdate,
+        String usersToDelete,
         String activityRequestsChanges,
         String gameReplies,
-        String requestNotifications
+        String notificationMessages,
+        String requestParticipantChanges
 ) {
 }

@@ -27,7 +27,10 @@ import team.anonyms.athletelink.requestservice.enums.ParticipantRole;
 import team.anonyms.athletelink.requestservice.enums.ParticipantStatus;
 import team.anonyms.athletelink.requestservice.enums.RequestStatus;
 import team.anonyms.athletelink.requestservice.config.KafkaTopicProperties;
-import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestNotificationDto;
+import team.anonyms.athletelink.requestservice.dto.kafka.NotificationMessage;
+import team.anonyms.athletelink.requestservice.dto.kafka.RequestParticipantChangeDto;
+import team.anonyms.athletelink.requestservice.entities.UserContact;
+import team.anonyms.athletelink.requestservice.services.ActivityRequestService;
 import team.anonyms.athletelink.requestservice.scheduling.ActivityRequestExpirationService;
 import team.anonyms.athletelink.requestservice.services.kafka.KafkaProducerService;
 import tools.jackson.databind.ObjectMapper;
@@ -64,6 +67,7 @@ class RequestRepositoriesIntegrationTests {
     @Autowired RequestParticipantRepository participants;
     @Autowired OutboxEventRepository outbox;
     @Autowired SportRepository sports;
+    @Autowired UserContactRepository contacts;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
 
@@ -232,14 +236,14 @@ class RequestRepositoriesIntegrationTests {
     void cancellingPendingNotificationsLeavesPublishedEventsAlone() {
         UUID requestId = UUID.randomUUID();
         OutboxEvent pending = outbox.saveAndFlush(new OutboxEvent(UUID.randomUUID(), requestId,
-                "request.notifications", "{}"));
+                "notification.messages", "{}"));
         OutboxEvent published = outbox.saveAndFlush(new OutboxEvent(UUID.randomUUID(), requestId,
-                "request.notifications", "{}"));
+                "notification.messages", "{}"));
         published.markPublished();
         outbox.saveAndFlush(published);
         entityManager.clear();
 
-        outbox.deleteUnpublishedForRequestAndTopic(requestId, "request.notifications");
+        outbox.deleteUnpublishedForRequestAndTopic(requestId, "notification.messages");
         outbox.flush();
         entityManager.clear();
 
@@ -253,15 +257,14 @@ class RequestRepositoriesIntegrationTests {
         Instant now = future;
         ActivityRequest expired = request(sport, 37, 55, now.minus(Duration.ofDays(2)), RequestStatus.PLANNED, true);
         RequestParticipant player = participant(expired, UUID.randomUUID(), ParticipantStatus.ACCEPTED);
+        contacts.save(new UserContact(expired.getOrganizerId(), "organizer@example.com"));
         requests.flush();
         participants.flush();
         entityManager.clear();
 
         ObjectMapper mapper = new ObjectMapper();
-        KafkaTopicProperties topics = new KafkaTopicProperties("user.changes",
-                "activity.requests.changes", "game.replies", "request.notifications");
-        var producer = new KafkaProducerService(outbox, topics, mapper);
-        var expiration = new ActivityRequestExpirationService(requests, producer);
+        var producer = new KafkaProducerService(outbox, topics(), mapper);
+        var expiration = new ActivityRequestExpirationService(requests, producer, contacts);
         expiration.processDueRequest(expired.getId(), now);
         requests.flush();
         outbox.flush();
@@ -272,9 +275,46 @@ class RequestRepositoriesIntegrationTests {
         OutboxEvent event = outbox.findAll().stream()
                 .filter(item -> expired.getId().equals(item.getAggregateId()))
                 .findFirst().orElseThrow();
-        assertEquals("request.notifications", event.getTopic());
-        assertEquals(ActivityRequestNotificationDto.EXPIRED,
-                mapper.readValue(event.getPayload(), ActivityRequestNotificationDto.class).type());
+        assertEquals("notification.messages", event.getTopic());
+        NotificationMessage email = mapper.readValue(event.getPayload(), NotificationMessage.class);
+        assertEquals(NotificationMessage.NotificationType.EMAIL, email.notificationType());
+        assertEquals("organizer@example.com", email.notificationAddress());
+        assertEquals("Your activity was deleted", email.subject());
+    }
+
+    @Test
+    void deletedUserLeavesJoinedRequestsAndLosesOwnRequests() {
+        Sport sport = sports.findAll().getFirst();
+        ActivityRequest own = request(sport, 37, 55, future, RequestStatus.PLANNED, true);
+        UUID deletedUser = own.getOrganizerId();
+        participant(own, deletedUser, ParticipantStatus.ACCEPTED);
+        RequestParticipant otherPlayer = participant(own, UUID.randomUUID(), ParticipantStatus.ACCEPTED);
+        ActivityRequest joined = request(sport, 37, 55, future, RequestStatus.PLANNED, true);
+        participant(joined, deletedUser, ParticipantStatus.ACCEPTED);
+        requests.flush();
+        participants.flush();
+        entityManager.clear();
+
+        ObjectMapper mapper = new ObjectMapper();
+        var service = new ActivityRequestService(requests, participants, sports, null,
+                new KafkaProducerService(outbox, topics(), mapper));
+        service.removeDeletedUser(deletedUser);
+        requests.flush();
+        participants.flush();
+        outbox.flush();
+        entityManager.clear();
+
+        assertFalse(requests.existsById(own.getId()));
+        assertFalse(participants.existsById(otherPlayer.getId()));
+        assertTrue(requests.existsById(joined.getId()));
+        assertTrue(participants.findAllByActivityRequestId(joined.getId()).isEmpty());
+        List<RequestParticipantChangeDto> events = outbox.findAll().stream()
+                .filter(event -> "request.participant.changes".equals(event.getTopic()))
+                .map(event -> mapper.readValue(event.getPayload(), RequestParticipantChangeDto.class))
+                .toList();
+        assertEquals(2, events.size());
+        assertTrue(events.stream().allMatch(event -> RequestParticipantChangeDto.LEFT.equals(event.type())
+                && deletedUser.equals(event.userId())));
     }
 
     @Test
@@ -282,13 +322,12 @@ class RequestRepositoriesIntegrationTests {
         Sport sport = sports.findAll().getFirst();
         Instant now = future;
         ActivityRequest due = request(sport, 37, 55, now.minus(Duration.ofHours(1)), RequestStatus.PLANNED, true);
+        contacts.save(new UserContact(due.getOrganizerId(), "organizer@example.com"));
         requests.flush();
         entityManager.clear();
 
-        KafkaTopicProperties topics = new KafkaTopicProperties("user.changes",
-                "activity.requests.changes", "game.replies", "request.notifications");
-        var producer = new KafkaProducerService(outbox, topics, new ObjectMapper());
-        var expiration = new ActivityRequestExpirationService(requests, producer);
+        var producer = new KafkaProducerService(outbox, topics(), new ObjectMapper());
+        var expiration = new ActivityRequestExpirationService(requests, producer, contacts);
         expiration.processDueRequest(due.getId(), now);
         requests.flush();
         outbox.flush();
@@ -301,6 +340,11 @@ class RequestRepositoriesIntegrationTests {
         assertEquals(now, requests.findById(due.getId()).orElseThrow().getFirstReminderEnqueuedAt());
         assertEquals(1, outbox.findAll().stream()
                 .filter(item -> due.getId().equals(item.getAggregateId())).count());
+    }
+
+    private KafkaTopicProperties topics() {
+        return new KafkaTopicProperties("users.to.create", "users.to.update", "users.to.delete",
+                "activity.requests.changes", "game.replies", "notification.messages", "request.participant.changes");
     }
 
     private ActivityRequest request(Sport sport, double longitude, double latitude, Instant date,

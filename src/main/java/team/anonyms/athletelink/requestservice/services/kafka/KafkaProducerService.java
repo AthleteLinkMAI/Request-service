@@ -5,8 +5,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import team.anonyms.athletelink.requestservice.config.KafkaTopicProperties;
-import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestNotificationDto;
 import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestStartedDto;
+import team.anonyms.athletelink.requestservice.dto.kafka.NotificationMessage;
+import team.anonyms.athletelink.requestservice.dto.kafka.RequestParticipantChangeDto;
 import team.anonyms.athletelink.requestservice.entities.OutboxEvent;
 import team.anonyms.athletelink.requestservice.repositories.OutboxEventRepository;
 import tools.jackson.databind.ObjectMapper;
@@ -25,14 +26,22 @@ public class KafkaProducerService {
         enqueueActivityRequest(event.eventId(), event.requestId(), event);
     }
 
+    /** An email for Notification Service; keyed by the request it is about, so it can be cancelled. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void enqueueRequestNotification(ActivityRequestNotificationDto event) {
-        enqueue(event.eventId(), event.requestId(), topics.requestNotifications(), event, "request notification");
+    public void enqueueNotification(UUID requestId, NotificationMessage message) {
+        enqueue(UUID.randomUUID(), requestId, topics.notificationMessages(), message, "notification");
+    }
+
+    /** Keyed by request ID, so Chat Service sees one request's joins and leaves in order. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void enqueueParticipantChange(RequestParticipantChangeDto event) {
+        enqueue(event.eventId(), event.activityRequestId(), topics.requestParticipantChanges(), event,
+                "request participant change");
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelUnpublishedRequestNotifications(UUID requestId) {
-        outboxEventRepository.deleteUnpublishedForRequestAndTopic(requestId, topics.requestNotifications());
+        outboxEventRepository.deleteUnpublishedForRequestAndTopic(requestId, topics.notificationMessages());
     }
 
     private void enqueueActivityRequest(UUID eventId, UUID requestId, Object event) {

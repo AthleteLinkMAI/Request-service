@@ -45,6 +45,11 @@ CREATE TABLE request_participants (
     CONSTRAINT uq_request_participant_user UNIQUE (request_id, user_id)
 );
 
+CREATE TABLE user_contacts (
+    user_id UUID PRIMARY KEY,
+    email VARCHAR(255) NOT NULL
+);
+
 CREATE TABLE outbox_events (
     id UUID PRIMARY KEY,
     aggregate_id UUID NOT NULL,

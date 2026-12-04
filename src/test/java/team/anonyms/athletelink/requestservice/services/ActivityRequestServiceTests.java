@@ -24,6 +24,7 @@ import team.anonyms.athletelink.requestservice.dto.ParticipantDto;
 import team.anonyms.athletelink.requestservice.dto.PendingJoinRequestDto;
 import team.anonyms.athletelink.requestservice.dto.UpdateActivityRequestDto;
 import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestStartedDto;
+import team.anonyms.athletelink.requestservice.dto.kafka.RequestParticipantChangeDto;
 import team.anonyms.athletelink.requestservice.dto.kafka.RequestStatusChangedDto;
 import team.anonyms.athletelink.requestservice.entities.ActivityRequest;
 import team.anonyms.athletelink.requestservice.entities.RequestParticipant;
@@ -130,6 +131,7 @@ class ActivityRequestServiceTests {
         assertEquals(organizerId, savedParticipant.getUserId());
         assertEquals(ParticipantRole.ORGANIZER, savedParticipant.getRole());
         assertEquals(ParticipantStatus.ACCEPTED, savedParticipant.getStatus());
+        verifyParticipantChange(RequestParticipantChangeDto.JOINED, resultId, organizerId);
     }
 
 
@@ -436,7 +438,7 @@ class ActivityRequestServiceTests {
         assertEquals(ParticipantStatus.ACCEPTED, pending.getStatus());
         assertNotNull(pending.getJoinedAt());
         Mockito.verify(requestParticipantRepository, Mockito.never()).delete(any());
-        Mockito.verifyNoInteractions(kafkaProducerService);
+        verifyParticipantChange(RequestParticipantChangeDto.JOINED, requestId, userId);
     }
 
     @Test
@@ -546,6 +548,7 @@ class ActivityRequestServiceTests {
         activityRequestService.leaveRequest(requestId, userId);
 
         Mockito.verify(requestParticipantRepository).delete(player);
+        verifyParticipantChange(RequestParticipantChangeDto.LEFT, requestId, userId);
     }
 
     @Test
@@ -558,6 +561,8 @@ class ActivityRequestServiceTests {
         activityRequestService.leaveRequest(requestId, userId);
 
         Mockito.verify(requestParticipantRepository).delete(pending);
+        // the applicant never joined, so Chat Service has nothing to remove
+        Mockito.verifyNoInteractions(kafkaProducerService);
     }
 
     @Test
@@ -648,6 +653,19 @@ class ActivityRequestServiceTests {
         activityRequestService.kickParticipant(requestId, userId, organizerId);
         assertEquals(ParticipantStatus.KICKED, player.getStatus());
         Mockito.verify(requestParticipantRepository).save(player);
+        verifyParticipantChange(RequestParticipantChangeDto.LEFT, requestId, userId);
+    }
+
+    @Test
+    void deletedUserLeavesEveryRequestTheyHadJoined() {
+        Mockito.when(requestParticipantRepository.findRequestIdsByUserIdAndStatus(userId, ParticipantStatus.ACCEPTED))
+                .thenReturn(List.of(requestId));
+
+        activityRequestService.removeDeletedUser(userId);
+
+        verifyParticipantChange(RequestParticipantChangeDto.LEFT, requestId, userId);
+        Mockito.verify(activityRequestRepository).deleteAllByOrganizerId(userId);
+        Mockito.verify(requestParticipantRepository).deleteAllByUserId(userId);
     }
 
     @Test
@@ -981,6 +999,14 @@ class ActivityRequestServiceTests {
 
     private void foundForUpdate(ActivityRequest request) {
         Mockito.when(activityRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(request));
+    }
+
+    private void verifyParticipantChange(String type, UUID changedRequestId, UUID changedUserId) {
+        ArgumentCaptor<RequestParticipantChangeDto> event = ArgumentCaptor.forClass(RequestParticipantChangeDto.class);
+        Mockito.verify(kafkaProducerService).enqueueParticipantChange(event.capture());
+        assertEquals(type, event.getValue().type());
+        assertEquals(changedRequestId, event.getValue().activityRequestId());
+        assertEquals(changedUserId, event.getValue().userId());
     }
 
     private Sport sport(int minPlayers, int maxPlayers) {

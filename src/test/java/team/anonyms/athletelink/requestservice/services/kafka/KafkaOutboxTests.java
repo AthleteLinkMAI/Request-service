@@ -7,8 +7,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
 import team.anonyms.athletelink.requestservice.config.KafkaTopicProperties;
-import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestNotificationDto;
 import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestStartedDto;
+import team.anonyms.athletelink.requestservice.dto.kafka.NotificationMessage;
 import team.anonyms.athletelink.requestservice.entities.OutboxEvent;
 import team.anonyms.athletelink.requestservice.enums.ParticipantRole;
 import team.anonyms.athletelink.requestservice.repositories.OutboxEventRepository;
@@ -63,21 +63,19 @@ class KafkaOutboxTests {
     }
 
     @Test
-    void notificationUsesItsEventIdAndSeparateTopic() throws Exception {
-        var event = new ActivityRequestNotificationDto(
-                ActivityRequestNotificationDto.ONE_HOUR_OVERDUE,
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
-                "Football", Instant.parse("2026-10-26T10:00:00Z"));
-        when(topics.requestNotifications()).thenReturn("request.notifications");
-        when(objectMapper.writeValueAsString(event)).thenReturn("{\"type\":\"REQUEST_START_OVERDUE_1H\"}");
+    void notificationGoesToNotificationServiceKeyedByItsRequest() throws Exception {
+        UUID requestId = UUID.randomUUID();
+        var email = NotificationMessage.email("organizer@example.com", "Your activity has not started", "Text");
+        when(topics.notificationMessages()).thenReturn("notification.messages");
+        when(objectMapper.writeValueAsString(email)).thenReturn("{\"notificationType\":\"EMAIL\"}");
 
-        producer.enqueueRequestNotification(event);
+        producer.enqueueNotification(requestId, email);
 
         var saved = org.mockito.ArgumentCaptor.forClass(OutboxEvent.class);
         verify(repository).save(saved.capture());
-        assertEquals(event.eventId(), saved.getValue().getId());
-        assertEquals(event.requestId(), saved.getValue().getAggregateId());
-        assertEquals("request.notifications", saved.getValue().getTopic());
+        assertNotNull(saved.getValue().getId());
+        assertEquals(requestId, saved.getValue().getAggregateId());
+        assertEquals("notification.messages", saved.getValue().getTopic());
     }
 
     @Test

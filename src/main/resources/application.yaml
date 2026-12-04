@@ -37,10 +37,13 @@ spring:
 app:
   kafka:
     topics:
-      user-changes: user.changes
+      users-to-create: users.to.create
+      users-to-update: users.to.update
+      users-to-delete: users.to.delete
       activity-requests-changes: activity.requests.changes
       game-replies: game.replies
-      request-notifications: request.notifications
+      notification-messages: notification.messages
+      request-participant-changes: request.participant.changes
     outbox:
       poll-interval-ms: 1000
   requests:

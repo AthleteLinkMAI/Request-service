@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import team.anonyms.athletelink.requestservice.dto.*;
 import team.anonyms.athletelink.requestservice.dto.kafka.RequestStatusChangedDto;
 import team.anonyms.athletelink.requestservice.dto.kafka.ActivityRequestStartedDto;
+import team.anonyms.athletelink.requestservice.dto.kafka.RequestParticipantChangeDto;
 
 import team.anonyms.athletelink.requestservice.entities.ActivityRequest;
 import team.anonyms.athletelink.requestservice.entities.RequestParticipant;
@@ -115,6 +116,7 @@ public class ActivityRequestService {
                 .build();
 
         requestParticipantRepository.save(participant);
+        kafkaProducerService.enqueueParticipantChange(RequestParticipantChangeDto.joined(request.getId(), organizerId));
 
         return request.getId();
     }
@@ -210,6 +212,8 @@ public class ActivityRequestService {
         if (accepted) {
             participant.setStatus(ParticipantStatus.ACCEPTED);
             participant.setJoinedAt(Instant.now());
+            kafkaProducerService.enqueueParticipantChange(
+                    RequestParticipantChangeDto.joined(requestId, participant.getUserId()));
         } else {
             requestParticipantRepository.delete(participant);
         }
@@ -264,6 +268,10 @@ public class ActivityRequestService {
         }
 
         requestParticipantRepository.delete(participant);
+        // a pending applicant withdrawing never joined the request's chat
+        if (participant.getStatus() == ParticipantStatus.ACCEPTED) {
+            kafkaProducerService.enqueueParticipantChange(RequestParticipantChangeDto.left(requestId, userId));
+        }
     }
 
     /**
@@ -330,8 +338,26 @@ public class ActivityRequestService {
             throw new IllegalStateException("Cannot kick participants from a request that is not in PLANNED status.");
         }
 
+        if (targetParticipant.getStatus() == ParticipantStatus.ACCEPTED) {
+            kafkaProducerService.enqueueParticipantChange(RequestParticipantChangeDto.left(requestId, targetUserId));
+        }
         targetParticipant.setStatus(ParticipantStatus.KICKED);
         requestParticipantRepository.save(targetParticipant);
+    }
+
+    /**
+     * Removes the requests and memberships of a user deleted in Auth Service.
+     * Chat Service is told about every request the user had joined.
+     */
+    @Transactional
+    public void removeDeletedUser(UUID userId) {
+        requestParticipantRepository.findRequestIdsByUserIdAndStatus(userId, ParticipantStatus.ACCEPTED)
+                .forEach(joinedRequestId -> kafkaProducerService.enqueueParticipantChange(
+                        RequestParticipantChangeDto.left(joinedRequestId, userId)));
+        // memberships first: removing one of a request already being deleted would make Hibernate
+        // clear its NOT NULL request_id; the database cascade removes the other players' memberships
+        requestParticipantRepository.deleteAllByUserId(userId);
+        activityRequestRepository.deleteAllByOrganizerId(userId);
     }
 
     /**
