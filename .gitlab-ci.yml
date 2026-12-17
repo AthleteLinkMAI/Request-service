@@ -53,7 +53,7 @@ deploy-job:
   extends: .deploy_template
   script:
     - ssh -i ~/.ssh/id_ed25519 root@$SSH_REMOTE_HOST "
-      cd /root/projects/athletelink &&
+      cd /project/athletelink &&
       docker compose pull core-service &&
       docker compose up -d --no-deps core-service
       "
