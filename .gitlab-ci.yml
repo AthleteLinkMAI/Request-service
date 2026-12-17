@@ -59,4 +59,3 @@ deploy-job:
       "
   only:
     - main
-  when: manual
